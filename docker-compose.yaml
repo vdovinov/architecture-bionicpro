@@ -83,7 +83,7 @@ services:
       - "8123:8123"  # HTTP интерфейс
       - "9000:9000"  # Native протокол
     volumes:
-      - ./clickhouse-data:/var/lib/clickhouse
+      #- ./clickhouse-data:/var/lib/clickhouse
       - ./clickhouse-init:/docker-entrypoint-initdb.d
     environment:
       CLICKHOUSE_DB: reports
@@ -143,6 +143,7 @@ services:
       KEYCLOAK_URL: http://keycloak:8080
       KEYCLOAK_REALM: reports-realm
       KEYCLOAK_CLIENT_ID: reports-api
+      KEYCLOAK_CLIENT_SECRET: oNwoLQdvJAvRcL89SydqCWCe5ry1jMgq
       CLICKHOUSE_HOST: clickhouse
       CLICKHOUSE_PORT: 9000
       CLICKHOUSE_DATABASE: reports
@@ -155,7 +156,7 @@ services:
 volumes:
   postgres-keycloak-data:
   postgres-airflow-data:
-  clickhouse-data:
+  #clickhouse-data:
 
 networks:
   bionicpro-network:

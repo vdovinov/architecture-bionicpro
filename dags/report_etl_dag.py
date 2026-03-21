@@ -11,8 +11,9 @@ from airflow.operators.python import PythonOperator
 from airflow.providers.postgres.hooks.postgres import PostgresHook
 import pandas as pd
 import requests
-import json
 import logging
+import random
+from datetime import date
 
 default_args = {
     'owner': 'bionicpro',
@@ -21,7 +22,7 @@ default_args = {
     'email_on_retry': False,
     'retries': 1,
     'retry_delay': timedelta(minutes=5),
-    'start_date': datetime(2024, 1, 1),
+    'start_date': datetime(2026, 3, 1),
 }
 
 dag = DAG(
@@ -34,7 +35,7 @@ dag = DAG(
 )
 
 # Конфигурация ClickHouse
-CLICKHOUSE_HOST = 'clickhouse'  # или localhost для локальной разработки
+CLICKHOUSE_HOST = 'clickhouse'
 CLICKHOUSE_PORT = '8123'
 CLICKHOUSE_DB = 'reports'
 
@@ -63,7 +64,6 @@ def extract_crm_data(**context):
         yesterday = (context['execution_date'] - timedelta(days=1)).date()
         df = pg_hook.get_pandas_df(sql, parameters=[yesterday])
 
-        # Сохраняем в XCom для передачи в следующий таск
         if not df.empty:
             context['task_instance'].xcom_push(key='crm_data', value=df.to_json())
             logging.info(f"Extracted {len(df)} records from CRM")
@@ -73,7 +73,6 @@ def extract_crm_data(**context):
 
     except Exception as e:
         logging.error(f"Error extracting CRM data: {e}")
-        # Не прерываем DAG, если нет данных из CRM
         context['task_instance'].xcom_push(key='crm_data', value=None)
 
 def extract_telemetry_data(**context):
@@ -129,12 +128,10 @@ def extract_telemetry_data(**context):
 def transform_and_join(**context):
     """Трансформация и объединение данных"""
     try:
-        # Получаем данные из XCom
         ti = context['task_instance']
         crm_json = ti.xcom_pull(key='crm_data', task_ids='extract_crm_data')
         telemetry_json = ti.xcom_pull(key='telemetry_data', task_ids='extract_telemetry_data')
 
-        # Если нет данных, выходим
         if not telemetry_json and not crm_json:
             logging.info("No data to process")
             context['task_instance'].xcom_push(key='report_data', value=None)
@@ -146,11 +143,9 @@ def transform_and_join(**context):
         result_df = pd.DataFrame()
 
         if not telemetry_df.empty:
-            # Если есть телеметрия, используем её как основу
             result_df = telemetry_df.copy()
 
             if not crm_df.empty:
-                # Объединяем с CRM данными
                 result_df = pd.merge(
                     result_df,
                     crm_df[['user_id', 'prosthetic_id']],
@@ -158,14 +153,11 @@ def transform_and_join(**context):
                     how='left'
                 )
             else:
-                # Если нет CRM, заполняем заглушками
                 result_df['prosthetic_id'] = 'unknown'
 
-            # Добавляем вычисляемые поля
             result_df['total_usage_minutes'] = result_df['movements_count'] * 0.5
             result_df['battery_cycles'] = (result_df['total_battery_drain'] / 100).fillna(0).astype(int)
 
-            # Выбираем нужные колонки
             result_df = result_df[[
                 'user_id', 'report_date', 'prosthetic_id', 'total_usage_minutes',
                 'avg_response_time_ms', 'battery_cycles', 'movements_count',
@@ -223,7 +215,6 @@ def load_to_clickhouse(**context):
         ORDER BY (user_id, report_date);
         """
 
-        # Выполняем через HTTP API
         create_response = requests.post(
             f"http://{CLICKHOUSE_HOST}:{CLICKHOUSE_PORT}",
             params={"database": CLICKHOUSE_DB, "query": create_table_sql}
@@ -239,9 +230,9 @@ def load_to_clickhouse(**context):
                 successful_movements, failed_movements, calibration_count,
                 data_volume_mb
             ) VALUES (
-                {row['user_id']}', 
-                {row['report_date']}', 
-                {row['prosthetic_id']}', 
+                '{row['user_id']}', 
+                '{row['report_date']}', 
+                '{row['prosthetic_id']}', 
                 {row['total_usage_minutes']},
                 {row['avg_response_time_ms']}, 
                 {row['battery_cycles']}, 
@@ -263,6 +254,99 @@ def load_to_clickhouse(**context):
 
     except Exception as e:
         logging.error(f"Error loading to ClickHouse: {e}")
+        raise
+
+def generate_demo_data(**context):
+    """Генерирует демо-данные для тестирования через HTTP API"""
+    try:
+        # Список пользователей из Keycloak
+        users = [
+            '64290909-ef7e-4b71-9933-9cf9032f16ad',  # prothetic1
+        ]
+
+        # Генерируем данные за последние 30 дней
+        today = date.today()
+        total_inserted = 0
+
+        for user_id in users:
+            for i in range(30):
+                report_date = today - timedelta(days=i)
+
+                # Генерируем случайные данные
+                movements_count = random.randint(500, 2000)
+                successful_movements = random.randint(450, movements_count)
+                failed_movements = movements_count - successful_movements
+
+                insert_sql = f"""
+                INSERT INTO reports.report_fact (
+                    user_id, report_date, prosthetic_id, total_usage_minutes,
+                    avg_response_time_ms, battery_cycles, movements_count,
+                    successful_movements, failed_movements, calibration_count,
+                    data_volume_mb
+                ) VALUES (
+                    '{user_id}',
+                    '{report_date}',
+                    'prosthetic-{random.randint(1, 3)}',
+                    {random.uniform(50, 200)},
+                    {random.uniform(30, 80)},
+                    {random.randint(1, 5)},
+                    {movements_count},
+                    {successful_movements},
+                    {failed_movements},
+                    {random.randint(0, 5)},
+                    {random.uniform(10, 50)}
+                )
+                """
+
+                response = requests.post(
+                    f"http://{CLICKHOUSE_HOST}:{CLICKHOUSE_PORT}",
+                    params={"database": CLICKHOUSE_DB, "query": insert_sql}
+                )
+
+                if response.status_code == 200:
+                    total_inserted += 1
+                else:
+                    logging.warning(f"Failed to insert for {report_date}: {response.text}")
+
+        logging.info(f"Demo data generated: {total_inserted} records inserted")
+
+    except Exception as e:
+        logging.error(f"Error generating demo data: {e}")
+        raise
+
+def check_data(**context):
+    """Проверяет наличие данных в ClickHouse"""
+    try:
+        # Проверяем таблицу
+        show_tables_sql = "SHOW TABLES FROM reports"
+        response = requests.post(
+            f"http://{CLICKHOUSE_HOST}:{CLICKHOUSE_PORT}",
+            params={"database": CLICKHOUSE_DB, "query": show_tables_sql}
+        )
+        logging.info(f"Tables in reports DB: {response.text}")
+
+        # Проверяем количество записей
+        count_sql = "SELECT COUNT(*) FROM reports.report_fact"
+        response = requests.post(
+            f"http://{CLICKHOUSE_HOST}:{CLICKHOUSE_PORT}",
+            params={"database": CLICKHOUSE_DB, "query": count_sql}
+        )
+        logging.info(f"Total records: {response.text.strip()}")
+
+        # Проверяем данные для конкретного пользователя
+        user_count_sql = """
+            SELECT user_id, COUNT(*) 
+            FROM reports.report_fact 
+            GROUP BY user_id
+        """
+        response = requests.post(
+            f"http://{CLICKHOUSE_HOST}:{CLICKHOUSE_PORT}",
+            params={"database": CLICKHOUSE_DB, "query": user_count_sql}
+        )
+        logging.info(f"Users data: {response.text}")
+
+    except Exception as e:
+        logging.error(f"Error checking data: {e}")
         raise
 
 # Определяем задачи
@@ -290,5 +374,21 @@ load = PythonOperator(
     dag=dag,
 )
 
+check_task = PythonOperator(
+    task_id='check_data',
+    python_callable=check_data,
+    dag=dag,
+)
+
+generate_task = PythonOperator(
+    task_id='generate_demo_data',
+    python_callable=generate_demo_data,
+    dag=dag,
+)
+
 # Определяем порядок выполнения
-[extract_crm, extract_telemetry] >> transform >> load
+# Сначала генерируем демо-данные, затем проверяем
+generate_task >> check_task
+
+# Или полный ETL (если есть данные)
+# [extract_crm, extract_telemetry] >> transform >> load

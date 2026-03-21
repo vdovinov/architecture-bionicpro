@@ -22,6 +22,41 @@ class ClickHouseClient:
             password=CLICKHOUSE_PASSWORD,
             database=CLICKHOUSE_DATABASE
         )
+        # Автоматически вызываем инициализацию при создании экземпляра
+        self.init_database()
+
+    def init_database(self):
+        """Инициализация базы данных и таблицы"""
+        try:
+            # Создаем базу данных если не существует
+            self.client.execute("CREATE DATABASE IF NOT EXISTS reports")
+            logger.info("Database 'reports' ready")
+
+            # Создаем таблицу если не существует
+            create_table_sql = """
+            CREATE TABLE IF NOT EXISTS reports.report_fact (
+                user_id String,
+                report_date Date,
+                prosthetic_id String,
+                total_usage_minutes Float32,
+                avg_response_time_ms Float32,
+                battery_cycles UInt16,
+                movements_count UInt32,
+                successful_movements UInt32,
+                failed_movements UInt32,
+                calibration_count UInt16,
+                data_volume_mb Float32,
+                created_at DateTime DEFAULT now()
+            ) ENGINE = MergeTree()
+            PARTITION BY toYYYYMM(report_date)
+            ORDER BY (user_id, report_date)
+            """
+            self.client.execute(create_table_sql)
+            logger.info("Table 'report_fact' ready")
+
+        except Exception as e:
+            logger.error(f"Error initializing database: {e}")
+            raise
 
     def get_user_reports(self, user_id: str, start_date=None, end_date=None):
         """Получить отчёты пользователя за период"""
@@ -77,3 +112,8 @@ class ClickHouseClient:
 
 # Создаём глобальный экземпляр
 clickhouse_client = ClickHouseClient()
+
+# Экспортируем функцию для использования в main.py
+def init_database():
+    """Внешняя функция для инициализации"""
+    clickhouse_client.init_database()

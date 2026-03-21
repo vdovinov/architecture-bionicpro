@@ -4,12 +4,15 @@ from fastapi.middleware.cors import CORSMiddleware
 import os
 import logging
 from app.routers import reports
+from app.db.clickhouse import clickhouse_client, init_database
 
 # Настройка логирования
 logging.basicConfig(
     level=logging.INFO if os.getenv("DEBUG", "False").lower() != "true" else logging.DEBUG,
     format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
 )
+
+logger = logging.getLogger(__name__)
 
 # Конфигурация
 APP_NAME = os.getenv("APP_NAME", "BionicPRO Report Service")
@@ -36,6 +39,20 @@ app.add_middleware(
 # Подключаем роутеры
 app.include_router(reports.router)
 
+
+# Инициализация базы данных при старте
+@app.on_event("startup")
+async def startup_event():
+    """Выполняется при запуске приложения"""
+    try:
+        logger.info("Starting up Report Service...")
+        init_database()
+        logger.info("Database initialized successfully")
+    except Exception as e:
+        logger.error(f"Failed to initialize database: {e}")
+        # Не останавливаем приложение, но логируем ошибку
+
+
 @app.get("/")
 async def root():
     return {
@@ -43,6 +60,7 @@ async def root():
         "status": "running",
         "environment": ENVIRONMENT
     }
+
 
 @app.get("/health")
 async def health_check():
